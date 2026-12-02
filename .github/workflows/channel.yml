@@ -1,0 +1,196 @@
+# PUBLIC RUNNER (SilentGrindAR/silent-grind-runner) — free unlimited Actions minutes + artifact storage for public repos.
+# Code AND data live in the PRIVATE repo (DATA_REPO); this repo holds only these workflow files. The private repo's
+# channel.yml forwards its pushes here (repository_dispatch "pipeline" with before/after). Secrets live here as repo
+# secrets (copied once by the private repo's bootstrap-runner.yml) and are never printed.
+# 2026-12-02: the private repo burned 954 of its 2000 free minutes in 2 days -> the channel would have stopped.
+#  - push of channels/<ch>/videos/<dir>/script.json  -> produce + QA + upload (scheduled, veto window)
+#  - push of channels/<ch>/videos/<dir>/REJECT        -> make that upload private again
+#  - push of channels/<ch>/videos/<dir>/SEO_APPLY     -> SEO/GEO gate (live autocomplete) + update the live metadata
+#  - every Monday 06:00 UTC                           -> weekly analytics report
+#  - every day 08:20 UTC (after YouTube quota reset)  -> catch-up: produce/upload anything gated but not on YouTube
+# Results (everything except media and secrets) are committed back to the repo.
+name: channel
+
+on:
+  repository_dispatch:
+    types: [pipeline]   # from the private repo: {before, after, demo} for pushes, or {mode, channel, video}
+  schedule:
+    - cron: "0 6 * * 1"
+    - cron: "20 8 * * *"
+  workflow_dispatch:
+    inputs:
+      mode: { description: "produce | reject | analytics | catchup | seo-check | seo-apply | skills-check | audio-demo | publish", required: true, default: "produce" }
+      channel: { description: "channels/<name>", required: true, default: "channels/silent-grind" }
+      video: { description: "video folder name (produce/reject)", required: false }
+
+permissions:
+  contents: write
+  issues: write
+  actions: read   # publish: download the artifact of the render the agent reviewed   # owner_tasks.py --notify: one Issue per long video -> GitHub e-mails the owner the Related-video checklist
+
+concurrency:
+  # GitHub keeps ONE pending run per group and cancels older pending ones (2026-12-01: the audio demo and a V003 render
+  # were silently cancelled by later pushes). Listening tests get their own lane; every pipeline run also self-heals
+  # with a catch-up pass (see Work list), so a cancelled pending run never loses a video.
+  group: ${{ github.event.client_payload.demo && 'channel-demo' || 'channel-pipeline' }}
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.DATA_REPO || 'SilentGrindAR/youtube-tiktok-channel-autopilot' }}
+          token: ${{ secrets.RUNNER_PAT }}
+          fetch-depth: 50
+
+      - name: Work list
+        id: plan
+        run: |
+          python3 - <<'PY' > worklist.txt
+          import os, subprocess
+          import json
+          ev = os.environ["GITHUB_EVENT_NAME"]
+          pl = json.load(open(os.environ["GITHUB_EVENT_PATH"])).get("client_payload") or {}
+          if ev == "repository_dispatch" and pl.get("mode"):
+              print(f"{pl['mode']}|{pl.get('channel') or 'channels/silent-grind'}|{pl.get('video') or ''}")
+              ev = "dispatched-mode"
+          if ev == "dispatched-mode":
+              pass
+          elif ev == "workflow_dispatch":
+              m = "${{ github.event.inputs.mode }}"; c = "${{ github.event.inputs.channel }}"; v = "${{ github.event.inputs.video }}"
+              print(f"{m}|{c}|{v}")
+          elif ev == "schedule":
+              mode = "analytics" if "${{ github.event.schedule }}" == "0 6 * * 1" else "catchup"
+              for c in sorted(os.listdir("channels")):
+                  print(f"{mode}|channels/{c}|")
+          else:
+              before, after = pl.get("before") or "HEAD~1", pl.get("after") or "HEAD"
+              if set(before) == {"0"}: before = "HEAD~1"
+              res = subprocess.run(["git", "diff", "--name-only", "--diff-filter=AM", before, after], capture_output=True, text=True)
+              if res.returncode != 0:   # shallow history: fall back to the last commit only
+                  res = subprocess.run(["git", "diff", "--name-only", "--diff-filter=AM", "HEAD~1", "HEAD"], capture_output=True, text=True)
+              out = res.stdout.split()
+              for p in out:
+                  if p == "jobs/audio-demo.request":
+                      print("audio-demo|channels/silent-grind|"); continue
+                  parts = p.split("/")
+                  if len(parts) == 5 and parts[0] == "channels" and parts[2] == "videos":
+                      mode = {"REJECT": "reject", "script.json": "produce", "SEO_APPLY": "seo-apply", "RESTORE": "restore"}.get(parts[4])
+                      if mode: print(f"{mode}|channels/{parts[1]}|{parts[3]}")
+                  if len(parts) == 6 and parts[0] == "channels" and parts[2] == "videos" and parts[4:] == ["qa", "agent_review.md"]:
+                      # review with render_id = post-render review -> publish; without = CP1/CP2 -> produce
+                      txt = open(p, encoding="utf-8").read()
+                      print(("publish" if "render_id:" in txt else "produce") + f"|channels/{parts[1]}|{parts[3]}")
+          PY
+          # self-heal: a push run also finishes anything a cancelled/failed earlier run left (produce / reviewed uploads);
+          # catch-up skips videos awaiting the agent's review and anything rejected or already on YouTube
+          if [ "$GITHUB_EVENT_NAME" = "repository_dispatch" ] && ! grep -q "^audio-demo|" worklist.txt; then
+            for c in channels/*/; do echo "catchup|${c%/}|" >> worklist.txt; done
+          fi
+          awk '!seen[$0]++' worklist.txt > wl.tmp && mv wl.tmp worklist.txt   # dedupe, KEEP order: the push's own work first, catch-up last
+          cat worklist.txt
+          echo "count=$(grep -c . worklist.txt || true)" >> "$GITHUB_OUTPUT"
+
+      - name: Sync invoked skills (latest from their GitHub repos, by marker file name)
+        if: steps.plan.outputs.count != '0'
+        env:
+          LINKED_SKILLS_TOKEN: ${{ secrets.LINKED_SKILLS_TOKEN }}
+        run: python3 scripts/sync_linked_skills.py
+
+      - name: Upgrade repo channels to the current skill (new channel.json keys, folders)
+        if: steps.plan.outputs.count != '0'
+        run: python3 scripts/doctor.py --repo-channels
+
+      - uses: actions/setup-python@v5
+        if: steps.plan.outputs.count != '0'
+        with: { python-version: "3.12", cache: pip }
+
+      - name: System packages
+        if: steps.plan.outputs.count != '0'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg fluidsynth fluid-soundfont-gm fonts-noto-core > /dev/null  # fluidsynth + FluidR3_GM (MIT): CINEMATIC 2.0 orchestra
+
+      - name: Python packages
+        if: steps.plan.outputs.count != '0'
+        run: pip install -q -r requirements.txt
+
+      - name: Voice model cache
+        if: steps.plan.outputs.count != '0'
+        uses: actions/cache@v4
+        with: { path: models, key: kokoro-v1.0 }
+
+      - name: Voice model
+        if: steps.plan.outputs.count != '0'
+        run: |
+          mkdir -p models; B=https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0
+          [ -f models/kokoro-v1.0.onnx ] || curl -sSL -o models/kokoro-v1.0.onnx $B/kokoro-v1.0.onnx
+          [ -f models/voices-v1.0.bin ] || curl -sSL -o models/voices-v1.0.bin $B/voices-v1.0.bin
+
+      - name: Run
+        if: steps.plan.outputs.count != '0'
+        env:
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+          YT_TOKEN_JSON: ${{ secrets.YT_TOKEN_JSON }}
+          OWNER_ISSUES_TOKEN: ${{ secrets.RUNNER_PAT }}       # issues/releases/commits go to the private data repo
+          DATA_REPO: ${{ vars.DATA_REPO || 'SilentGrindAR/youtube-tiktok-channel-autopilot' }}
+          ARTIFACT_REPO: ${{ github.repository }}               # rendered media = artifacts of THIS public repo (free)
+          ARTIFACT_TOKEN: ${{ github.token }}
+          CAP_WORK: ${{ runner.temp }}/cap
+        run: |
+          rc=0
+          while IFS='|' read -r mode ch vid; do
+            [ -z "$mode" ] && continue
+            echo "::group::$mode $ch $vid"
+            python scripts/cloud_pipeline.py --mode "$mode" --channel "$ch" ${vid:+--video "$vid"} || rc=1
+            echo "::endgroup::"
+          done < worklist.txt
+          echo "RC=$rc" >> "$GITHUB_ENV"
+
+      - name: Upload media (5 days, for the agent's review + publish)
+        if: always() && steps.plan.outputs.count != '0'
+        uses: actions/upload-artifact@v4
+        with:
+          name: media-${{ github.run_id }}
+          path: |
+            demos/**
+            artifacts_out/**
+          retention-days: 5   # public repo: artifact storage is free
+          if-no-files-found: ignore
+
+      - name: Commit results back (no media, no secrets)
+        if: always() && steps.plan.outputs.count != '0'
+        run: |
+          rm -rf channels/*/secrets
+          # sync_linked_skills.py refreshes linked_skills/ in the runner only — never commit it from here, or the
+          # pull --rebase below fails on unstaged changes and the results are LOST (seo-apply, 2026-12-01)
+          git checkout -- linked_skills 2>/dev/null || true
+          git clean -fdq linked_skills || true
+          git config user.name "silent-grind-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add -A channels
+          if [ -d demos ]; then git add -A demos; fi   # audio-demo only (plain [ ] && would fail bash -e): the owner listens to these, then they are deleted
+          git diff --cached --quiet && exit 0
+          git commit -m "cloud pipeline results [skip ci]"
+          for i in 1 2 3; do git pull --rebase --autostash -q && git push -q && break; sleep 5; done
+          git log origin/main -1 --format=%s | grep -q "cloud pipeline results" || { echo "::error::results NOT pushed"; exit 1; }
+
+      # The daily routine runs where there is no token, so it reads the COMMITTED copies in linked_skills/.
+      # Once a day (scheduled runs), AFTER the results are pushed, refresh those copies with the token and commit them
+      # in their own commit — only when a skill .md really changed (SOURCE.txt timestamps alone never commit).
+      - name: Refresh committed invoked-skill copies (daily)
+        if: always() && github.event_name == 'schedule'
+        env:
+          LINKED_SKILLS_TOKEN: ${{ secrets.LINKED_SKILLS_TOKEN }}
+        run: |
+          python3 scripts/sync_linked_skills.py || true
+          git add -A linked_skills
+          if git diff --cached --quiet -- 'linked_skills/*.md' 'linked_skills/**/*.md'; then git reset -q; git checkout -- linked_skills 2>/dev/null || true; git clean -fdq linked_skills || true; echo "invoked skills: no change"; exit 0; fi
+          git commit -q -m "linked skills refresh [skip ci]"
+          for i in 1 2 3; do git pull --rebase --autostash -q && git push -q && break; sleep 5; done
+
+      - name: Final status
+        if: steps.plan.outputs.count != '0'
+        run: test "${RC:-0}" = "0"

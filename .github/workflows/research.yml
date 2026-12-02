@@ -1,0 +1,29 @@
+# PUBLIC RUNNER copy (data repo is private). Daily live keyword research (YouTube autocomplete + Google Trends). The agent's sandbox cannot reach these hosts,
+# GitHub Actions can. Result committed to channels/<every channel>/00-السجل/live_research.{json,md}.
+name: research
+on:
+  schedule:
+    - cron: "30 4 * * *"
+  workflow_dispatch: {}
+permissions:
+  contents: write
+concurrency:
+  group: research
+jobs:
+  research:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.DATA_REPO || 'SilentGrindAR/youtube-tiktok-channel-autopilot' }}
+          token: ${{ secrets.RUNNER_PAT }}
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - run: pip install requests
+      - run: python scripts/live_research.py --all   # every channel in channels/*: seeds/languages/markets come from its own channel.json
+      - run: |
+          git config user.name "channel-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add channels/*/00-السجل/live_research.json channels/*/00-السجل/live_research.md
+          git commit -m "live research [skip ci]" || exit 0
+          git pull --rebase origin main && git push origin main
