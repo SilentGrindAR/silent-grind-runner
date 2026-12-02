@@ -22,6 +22,7 @@ on:
       mode: { description: "produce | reject | analytics | catchup | seo-check | seo-apply | skills-check | audio-demo | publish", required: true, default: "produce" }
       channel: { description: "channels/<name>", required: true, default: "channels/silent-grind" }
       video: { description: "video folder name (produce/reject)", required: false }
+      push: { description: "JSON {before, after, demo} from the private repo forwarder (push-triggered work)", required: false, default: "" }
 
 permissions:
   contents: write
@@ -32,7 +33,7 @@ concurrency:
   # GitHub keeps ONE pending run per group and cancels older pending ones (2026-12-01: the audio demo and a V003 render
   # were silently cancelled by later pushes). Listening tests get their own lane; every pipeline run also self-heals
   # with a catch-up pass (see Work list), so a cancelled pending run never loses a video.
-  group: ${{ github.event.client_payload.demo && 'channel-demo' || 'channel-pipeline' }}
+  group: ${{ (github.event.client_payload.demo || github.event.inputs.mode == 'push-demo') && 'channel-demo' || 'channel-pipeline' }}
   cancel-in-progress: false
 
 jobs:
@@ -48,12 +49,19 @@ jobs:
 
       - name: Work list
         id: plan
+        env:
+          PUSH_IN: ${{ github.event.inputs.push }}
         run: |
           python3 - <<'PY' > worklist.txt
           import os, subprocess
           import json
           ev = os.environ["GITHUB_EVENT_NAME"]
           pl = json.load(open(os.environ["GITHUB_EVENT_PATH"])).get("client_payload") or {}
+          # 2026-12-02: repository_dispatch from the private repo did not start runs here; the forwarder now uses
+          # workflow_dispatch with the push info in the "push" input (same meaning as client_payload).
+          push_in = os.environ.get("PUSH_IN", "").strip()
+          if ev == "workflow_dispatch" and push_in:
+              pl = json.loads(push_in); ev = "forwarded-push"
           if ev == "repository_dispatch" and pl.get("mode"):
               print(f"{pl['mode']}|{pl.get('channel') or 'channels/silent-grind'}|{pl.get('video') or ''}")
               ev = "dispatched-mode"
@@ -87,7 +95,7 @@ jobs:
           PY
           # self-heal: a push run also finishes anything a cancelled/failed earlier run left (produce / reviewed uploads);
           # catch-up skips videos awaiting the agent's review and anything rejected or already on YouTube
-          if [ "$GITHUB_EVENT_NAME" = "repository_dispatch" ] && ! grep -q "^audio-demo|" worklist.txt; then
+          if { [ "$GITHUB_EVENT_NAME" = "repository_dispatch" ] || [ -n "$PUSH_IN" ]; } && ! grep -q "^audio-demo|" worklist.txt; then
             for c in channels/*/; do echo "catchup|${c%/}|" >> worklist.txt; done
           fi
           awk '!seen[$0]++' worklist.txt > wl.tmp && mv wl.tmp worklist.txt   # dedupe, KEEP order: the push's own work first, catch-up last
