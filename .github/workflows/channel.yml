@@ -143,7 +143,6 @@ jobs:
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
           YT_TOKEN_JSON: ${{ secrets.YT_TOKEN_JSON }}
-          ALL_SECRETS: ${{ toJSON(secrets) }}   # per-channel secrets <KEY>__<SUFFIX> (common.resolve_channel_secrets; masked in logs)
           OWNER_ISSUES_TOKEN: ${{ secrets.RUNNER_PAT }}       # issues/releases/commits go to the private data repo
           DATA_REPO: ${{ vars.DATA_REPO || 'SilentGrindAR/youtube-tiktok-channel-autopilot' }}
           ARTIFACT_REPO: ${{ github.repository }}               # rendered media = artifacts of THIS public repo (free)
