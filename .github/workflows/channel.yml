@@ -17,6 +17,7 @@ on:
   schedule:
     - cron: "0 6 * * 1"
     - cron: "20 8 * * *"
+    - cron: "20 2,14,20 * * *"   # extra catch-ups (2026-12-02): if the private repo runs out of minutes its forwarder stops; nothing waits > 6 h
   workflow_dispatch:
     inputs:
       mode: { description: "produce | reject | analytics | catchup | seo-check | seo-apply | skills-check | audio-demo | publish", required: true, default: "produce" }
@@ -71,7 +72,7 @@ jobs:
               m = "${{ github.event.inputs.mode }}"; c = "${{ github.event.inputs.channel }}"; v = "${{ github.event.inputs.video }}"
               print(f"{m}|{c}|{v}")
           elif ev == "schedule":
-              mode = "analytics" if "${{ github.event.schedule }}" == "0 6 * * 1" else "catchup"
+              mode = "analytics" if "${{ github.event.schedule }}" == "0 6 * * 1" else "catchup"   # every other cron = catch-up
               for c in sorted(os.listdir("channels")):
                   print(f"{mode}|channels/{c}|")
           else:
@@ -198,6 +199,15 @@ jobs:
           if git diff --cached --quiet -- 'linked_skills/*.md' 'linked_skills/**/*.md'; then git reset -q; git checkout -- linked_skills 2>/dev/null || true; git clean -fdq linked_skills || true; echo "invoked skills: no change"; exit 0; fi
           git commit -q -m "linked skills refresh [skip ci]"
           for i in 1 2 3; do git pull --rebase --autostash -q && git push -q && break; sleep 5; done
+
+      - name: Keep the schedule alive (GitHub pauses cron in a public repo after 60 days without activity)
+        if: always() && github.event.schedule == '0 6 * * 1'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=$(gh api "repos/${{ github.repository }}/contents/keepalive.txt" --jq .sha 2>/dev/null || true)
+          gh api -X PUT "repos/${{ github.repository }}/contents/keepalive.txt" -f message="keepalive [skip ci]"              -f content="$(date -u +%F | base64)" ${sha:+-f sha=$sha} > /dev/null && echo "kept alive"
 
       - name: Final status
         if: steps.plan.outputs.count != '0'
