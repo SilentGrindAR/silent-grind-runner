@@ -200,6 +200,22 @@ jobs:
           git commit -q -m "linked skills refresh [skip ci]"
           for i in 1 2 3; do git pull --rebase --autostash -q && git push -q && break; sleep 5; done
 
+      - name: RUNNER_PAT expiry warning (opens an Issue in the private repo = e-mail to the owner)
+        if: always() && github.event.schedule == '0 6 * * 1'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.RUNNER_PAT }}
+          DATA: ${{ vars.DATA_REPO || 'SilentGrindAR/youtube-tiktok-channel-autopilot' }}
+        run: |
+          exp=$(curl -sI -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$DATA" | tr -d '\r' | sed -n 's/^github-authentication-token-expiration: //Ip')
+          echo "RUNNER_PAT expires: ${exp:-unknown}"
+          [ -n "$exp" ] || exit 0
+          days=$(( ( $(date -d "$exp" +%s) - $(date +%s) ) / 86400 ))
+          [ "$days" -le 14 ] || exit 0
+          title="🔑 جدّد توكن RUNNER_PAT — فاضل $days يوم (بيخلص $exp)"
+          gh issue list --repo "$DATA" --state open --search "RUNNER_PAT in:title" --json number --jq length | grep -qv '^0$' && exit 0
+          gh issue create --repo "$DATA" --title "$title" --body "لو التوكن خلص القناة هتقف. github.com/settings/personal-access-tokens ← silent-grind-runner ← Regenerate token (اختار مدة طويلة) ← انسخه ← الريبو الـ Private ← Settings ← Secrets ← Actions ← RUNNER_PAT ← Update. بعدها قول للإيجنت يشغّل bootstrap-runner.yml."
+
       - name: Keep the schedule alive (GitHub pauses cron in a public repo after 60 days without activity)
         if: always() && github.event.schedule == '0 6 * * 1'
         continue-on-error: true
