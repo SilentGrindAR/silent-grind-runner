@@ -1,0 +1,40 @@
+# SKILL OWNER's runner only: every Saturday night, publish the clean channel-free copy of the skill (scripts/export_skill.py)
+# to the clean skill repo, so every lesson written during the week (by the daily routine or a session) reaches other
+# people's factories on Sunday (their skill-update.yml). Runs on the free public runner, not the private repo's minutes.
+# Needs: variable SKILL_EXPORT_REPO (= <owner>/channel-autopilot-skill) in THIS runner repo, and RUNNER_PAT with
+# Contents: Read and write on that repo too. Other factories' runners have no SKILL_EXPORT_REPO, so it is skipped there.
+name: skill-export
+on:
+  schedule:
+    - cron: "0 22 * * 6"   # Saturday 22:00 UTC, before the Sunday skill-update of other factories
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  export:
+    if: vars.SKILL_EXPORT_REPO != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.DATA_REPO || 'SilentGrindAR/youtube-tiktok-channel-autopilot' }}
+          token: ${{ secrets.RUNNER_PAT }}
+          persist-credentials: false
+      - name: Export the clean copy (exit 1 on any leak = nothing is pushed)
+        env:
+          GH_TOKEN: ${{ secrets.RUNNER_PAT }}
+          OUT_REPO: ${{ vars.SKILL_EXPORT_REPO }}
+        run: |
+          git clone -q "https://x-access-token:${GH_TOKEN}@github.com/${OUT_REPO}.git" /tmp/skill
+          python3 scripts/export_skill.py --out /tmp/skill
+      - name: Push it
+        env:
+          SRC_SHA: ${{ github.sha }}
+        run: |
+          cd /tmp/skill
+          git config user.name "skill-export-bot"; git config user.email "actions@users.noreply.github.com"
+          git add -A
+          git diff --cached --quiet && { echo "clean copy already up to date"; exit 0; }
+          git commit -q -m "weekly skill update from the origin factory"
+          git push -q && echo "clean copy updated"
