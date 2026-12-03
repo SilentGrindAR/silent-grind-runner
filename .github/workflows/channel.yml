@@ -143,6 +143,7 @@ jobs:
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
           COVERR_API_KEY: ${{ secrets.COVERR_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           YT_TOKEN_JSON: ${{ secrets.YT_TOKEN_JSON }}
           # per-channel secrets <KEY>__<SUFFIX> — new_channel.py adds lines right under this marker (LESSONS 30).
           # never pass ALL secrets as one JSON: GitHub then holds the run as "action_required" (2026-12-02)
