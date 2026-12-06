@@ -28,8 +28,8 @@ on:
 permissions:
   contents: write
   issues: write
-  actions: read   # publish: download the artifact of the render the agent reviewed   # owner_tasks.py --notify: one Issue per long video -> GitHub e-mails the owner the Related-video checklist
-
+  actions: read # publish: download the artifact of the render the agent reviewed   # owner_tasks.py --notify: one Issue per long video -> GitHub e-mails the owner the Related-video checklist
+  models: read
 concurrency:
   # GitHub keeps ONE pending run per group and cancels older pending ones (2026-12-01: the audio demo and a V003 render
   # were silently cancelled by later pushes). Listening tests get their own lane; every pipeline run also self-heals
